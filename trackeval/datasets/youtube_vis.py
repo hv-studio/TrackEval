@@ -1,6 +1,7 @@
 import os
 import numpy as np
 import json
+from copy import deepcopy
 from ._base_dataset import _BaseDataset
 from ..utils import TrackEvalException
 from .. import utils
@@ -26,14 +27,19 @@ class YouTubeVIS(_BaseDataset):
             'OUTPUT_SUB_FOLDER': '',  # Output files are saved in OUTPUT_FOLDER/tracker_name/OUTPUT_SUB_FOLDER
             'TRACKER_SUB_FOLDER': 'data',  # Tracker files are in TRACKER_FOLDER/tracker_name/TRACKER_SUB_FOLDER
             'TRACKER_DISPLAY_NAMES': None,  # Names of trackers to display, if None: TRACKERS_TO_EVAL
+            'IOU_TYPE': 'mask',  # Valid: 'mask', 'bbox'
         }
         return default_config
 
-    def __init__(self, config=None):
+    def __init__(self, config=None, gt_data=None, tracker_data=None):
         """Initialise dataset, checking that all required files are present"""
         super().__init__()
         # Fill non-given config values with defaults
         self.config = utils.init_config(config, self.get_default_dataset_config(), self.get_name())
+        self.iou_type = self.config['IOU_TYPE']
+        if self.iou_type not in ['mask', 'bbox']:
+            raise TrackEvalException('IOU_TYPE must be either mask or bbox.')
+        self.track_field = 'segmentations' if self.iou_type == 'mask' else 'bboxes'
         self.gt_fol = self.config['GT_FOLDER'] + 'youtube_vis_' + self.config['SPLIT_TO_EVAL']
         self.tracker_fol = self.config['TRACKERS_FOLDER'] + 'youtube_vis_' + self.config['SPLIT_TO_EVAL']
         self.use_super_categories = False
@@ -45,15 +51,23 @@ class YouTubeVIS(_BaseDataset):
         self.output_sub_fol = self.config['OUTPUT_SUB_FOLDER']
         self.tracker_sub_fol = self.config['TRACKER_SUB_FOLDER']
 
-        if not os.path.exists(self.gt_fol):
-            print("GT folder not found: " + self.gt_fol)
-            raise TrackEvalException("GT folder not found: " + os.path.basename(self.gt_fol))
-        gt_dir_files = [file for file in os.listdir(self.gt_fol) if file.endswith('.json')]
-        if len(gt_dir_files) != 1:
-            raise TrackEvalException(self.gt_fol + ' does not contain exactly one json file.')
+        if (gt_data is None) != (tracker_data is None):
+            raise TrackEvalException('gt_data and tracker_data must be provided together.')
+        self.in_memory = gt_data is not None
+        if self.in_memory:
+            if not isinstance(tracker_data, dict):
+                raise TrackEvalException('tracker_data must map tracker names to result lists.')
+            self.gt_data, self.tracker_data = deepcopy(gt_data), deepcopy(tracker_data)
+        else:
+            if not os.path.exists(self.gt_fol):
+                print("GT folder not found: " + self.gt_fol)
+                raise TrackEvalException("GT folder not found: " + os.path.basename(self.gt_fol))
+            gt_dir_files = [file for file in os.listdir(self.gt_fol) if file.endswith('.json')]
+            if len(gt_dir_files) != 1:
+                raise TrackEvalException(self.gt_fol + ' does not contain exactly one json file.')
 
-        with open(os.path.join(self.gt_fol, gt_dir_files[0])) as f:
-            self.gt_data = json.load(f)
+            with open(os.path.join(self.gt_fol, gt_dir_files[0])) as f:
+                self.gt_data = json.load(f)
 
         # Get classes to eval
         self.valid_classes = [cls['name'] for cls in self.gt_data['categories']]
@@ -70,18 +84,28 @@ class YouTubeVIS(_BaseDataset):
         self.class_name_to_class_id = {k: v for k, v in cls_name_to_cls_id_map.items() if k in self.class_list}
 
         # Get sequences to eval and check gt files exist
-        self.seq_list = [vid['file_names'][0].split('/')[0] for vid in self.gt_data['videos']]
-        self.seq_name_to_seq_id = {vid['file_names'][0].split('/')[0]: vid['id'] for vid in self.gt_data['videos']}
-        self.seq_lengths = {vid['id']: len(vid['file_names']) for vid in self.gt_data['videos']}
+        self.seq_list = [self._get_sequence_name(video) for video in self.gt_data['videos']]
+        self.seq_name_to_seq_id = {
+            self._get_sequence_name(video): video['id'] for video in self.gt_data['videos']
+        }
+        if len(self.seq_list) != len(set(self.seq_list)):
+            raise TrackEvalException('YouTubeVIS sequence names must be unique.')
+        self.seq_lengths = {
+            video['id']: self._get_sequence_length(video) for video in self.gt_data['videos']
+        }
 
         # encode masks and compute track areas
         self._prepare_gt_annotations()
 
         # Get trackers to eval
-        if self.config['TRACKERS_TO_EVAL'] is None:
+        if self.in_memory and self.config['TRACKERS_TO_EVAL'] is None:
+            self.tracker_list = list(tracker_data.keys())
+        elif self.config['TRACKERS_TO_EVAL'] is None:
             self.tracker_list = os.listdir(self.tracker_fol)
         else:
             self.tracker_list = self.config['TRACKERS_TO_EVAL']
+        if self.in_memory and not all(tracker in tracker_data for tracker in self.tracker_list):
+            raise TrackEvalException('TRACKERS_TO_EVAL contains a tracker missing from tracker_data.')
 
         if self.config['TRACKER_DISPLAY_NAMES'] is None:
             self.tracker_to_disp = dict(zip(self.tracker_list, self.tracker_list))
@@ -94,20 +118,54 @@ class YouTubeVIS(_BaseDataset):
         # counter for globally unique track IDs
         self.global_tid_counter = 0
 
-        self.tracker_data = dict()
-        for tracker in self.tracker_list:
-            tracker_dir_path = os.path.join(self.tracker_fol, tracker, self.tracker_sub_fol)
-            tr_dir_files = [file for file in os.listdir(tracker_dir_path) if file.endswith('.json')]
-            if len(tr_dir_files) != 1:
-                raise TrackEvalException(tracker_dir_path + ' does not contain exactly one json file.')
+        if self.in_memory:
+            self.tracker_data = {tracker: self.tracker_data[tracker] for tracker in self.tracker_list}
+        else:
+            self.tracker_data = dict()
+            for tracker in self.tracker_list:
+                tracker_dir_path = os.path.join(self.tracker_fol, tracker, self.tracker_sub_fol)
+                tr_dir_files = [file for file in os.listdir(tracker_dir_path) if file.endswith('.json')]
+                if len(tr_dir_files) != 1:
+                    raise TrackEvalException(tracker_dir_path + ' does not contain exactly one json file.')
 
-            with open(os.path.join(tracker_dir_path, tr_dir_files[0])) as f:
-                curr_data = json.load(f)
+                with open(os.path.join(tracker_dir_path, tr_dir_files[0])) as f:
+                    curr_data = json.load(f)
 
-            self.tracker_data[tracker] = curr_data
+                self.tracker_data[tracker] = curr_data
+
+    def _get_sequence_name(self, video):
+        if video.get('name'):
+            return str(video['name'])
+        if video.get('file_names'):
+            return video['file_names'][0].split('/')[0]
+        return str(video['id'])
+
+    def _get_sequence_length(self, video):
+        if video.get('length') is not None:
+            return int(video['length'])
+        if video.get('file_names') is not None:
+            return len(video['file_names'])
+        tracks = [track for track in self.gt_data['annotations'] if track['video_id'] == video['id']]
+        if hasattr(self, 'tracker_data'):
+            tracks += [track for tracker in self.tracker_data.values() for track in tracker
+                       if track['video_id'] == video['id']]
+        lengths = [len(track[self.track_field]) for track in tracks]
+        if not lengths:
+            raise TrackEvalException('Unable to infer sequence length for video %s.' % video['id'])
+        if len(set(lengths)) != 1:
+            raise TrackEvalException('Track lengths do not match for video %s.' % video['id'])
+        return lengths[0]
 
     def get_display_name(self, tracker):
         return self.tracker_to_disp[tracker]
+
+    def get_preprocessed_sequence_data(self, tracker, cls):
+        """Return all preprocessed sequences for one tracker and class."""
+        sequence_data = {}
+        for seq in self.seq_list:
+            raw_data = self.get_raw_seq_data(tracker, seq)
+            sequence_data[seq] = self.get_preprocessed_seq_data(raw_data, cls)
+        return sequence_data
 
     def _load_raw_file(self, tracker, seq, is_gt):
         """Load a file (gt or tracker) in the YouTubeVIS format
@@ -115,7 +173,7 @@ class YouTubeVIS(_BaseDataset):
         [gt_ids, gt_classes] : list (for each timestep) of 1D NDArrays (for each det).
         [gt_dets]: list (for each timestep) of lists of detections.
         [classes_to_gt_tracks]: dictionary with class values as keys and list of dictionaries (with frame indices as
-                                keys and corresponding segmentations as values) for each track
+                                keys and corresponding detections as values) for each track
         [classes_to_gt_track_ids, classes_to_gt_track_areas, classes_to_gt_track_iscrowd]: dictionary with class values
                                 as keys and lists (for each track) as values
 
@@ -123,7 +181,7 @@ class YouTubeVIS(_BaseDataset):
         [tracker_ids, tracker_classes, tracker_confidences] : list (for each timestep) of 1D NDArrays (for each det).
         [tracker_dets]: list (for each timestep) of lists of detections.
         [classes_to_dt_tracks]: dictionary with class values as keys and list of dictionaries (with frame indices as
-                                keys and corresponding segmentations as values) for each track
+                                keys and corresponding detections as values) for each track
         [classes_to_dt_track_ids, classes_to_dt_track_areas]: dictionary with class values as keys and lists as values
         [classes_to_dt_track_scores]: dictionary with class values as keys and 1D numpy arrays as values
         """
@@ -141,14 +199,18 @@ class YouTubeVIS(_BaseDataset):
             data_keys += ['tracker_confidences']
         raw_data = {key: [None] * num_timesteps for key in data_keys}
         for t in range(num_timesteps):
-            raw_data['dets'][t] = [track['segmentations'][t] for track in tracks if track['segmentations'][t]]
-            raw_data['ids'][t] = np.atleast_1d([track['id'] for track in tracks
-                                                if track['segmentations'][t]]).astype(int)
-            raw_data['classes'][t] = np.atleast_1d([track['category_id'] for track in tracks
-                                                    if track['segmentations'][t]]).astype(int)
+            active_tracks = [track for track in tracks if self._has_detection(track, t, is_gt)]
+            raw_data['dets'][t] = dets_t = [track[self.track_field][t] for track in active_tracks]
+            if self.iou_type == 'bbox':
+                raw_data['dets'][t] = np.asarray(dets_t, dtype=np.float64).reshape(-1, 4)
+            raw_data['ids'][t] = np.atleast_1d([track['id'] for track in active_tracks]).astype(int)
+            raw_data['classes'][t] = np.atleast_1d(
+                [track['category_id'] for track in active_tracks],
+            ).astype(int)
             if not is_gt:
-                raw_data['tracker_confidences'][t] = np.atleast_1d([track['score'] for track in tracks
-                                                                    if track['segmentations'][t]]).astype(float)
+                raw_data['tracker_confidences'][t] = np.atleast_1d(
+                    [track['score'] for track in active_tracks],
+                ).astype(float)
 
         if is_gt:
             key_map = {'ids': 'gt_ids',
@@ -162,11 +224,17 @@ class YouTubeVIS(_BaseDataset):
             raw_data[v] = raw_data.pop(k)
 
         all_cls_ids = {self.class_name_to_class_id[cls] for cls in self.class_list}
-        classes_to_tracks = {cls: [track for track in tracks if track['category_id'] == cls] for cls in all_cls_ids}
+        classes_to_tracks = {
+            cls: [track for track in tracks if track['category_id'] == cls and any(
+                self._has_detection(track, i, is_gt) for i in range(len(track[self.track_field]))
+            )]
+            for cls in all_cls_ids
+        }
 
         # mapping from classes to track representations and track information
-        raw_data['classes_to_tracks'] = {cls: [{i: track['segmentations'][i]
-                                                for i in range(len(track['segmentations']))} for track in tracks]
+        raw_data['classes_to_tracks'] = {cls: [{i: track[self.track_field][i]
+                                                for i in range(len(track[self.track_field]))
+                                                if self._has_detection(track, i, is_gt)} for track in tracks]
                                          for cls, tracks in classes_to_tracks.items()}
         raw_data['classes_to_track_ids'] = {cls: [track['id'] for track in tracks]
                                             for cls, tracks in classes_to_tracks.items()}
@@ -299,7 +367,7 @@ class YouTubeVIS(_BaseDataset):
         data['dt_track_ids'] = raw_data['classes_to_dt_track_ids'][cls_id]
         data['dt_track_areas'] = raw_data['classes_to_dt_track_areas'][cls_id]
         data['dt_track_scores'] = raw_data['classes_to_dt_track_scores'][cls_id]
-        data['iou_type'] = 'mask'
+        data['iou_type'] = self.iou_type
 
         # sort tracker data tracks by tracker confidence scores
         if data['dt_tracks']:
@@ -312,24 +380,42 @@ class YouTubeVIS(_BaseDataset):
         return data
 
     def _calculate_similarities(self, gt_dets_t, tracker_dets_t):
-        similarity_scores = self._calculate_mask_ious(gt_dets_t, tracker_dets_t, is_encoded=True, do_ioa=False)
+        if self.iou_type == 'bbox':
+            similarity_scores = self._calculate_box_ious(
+                gt_dets_t, tracker_dets_t, box_format='xywh', do_ioa=False,
+            )
+        else:
+            similarity_scores = self._calculate_mask_ious(
+                gt_dets_t, tracker_dets_t, is_encoded=True, do_ioa=False,
+            )
         return similarity_scores
+
+    def _has_detection(self, track, timestep, is_gt):
+        detection = track[self.track_field][timestep]
+        if detection is None or len(detection) == 0:
+            return False
+        if is_gt and track.get('mot_confs') is not None and not track['mot_confs'][timestep]:
+            return False
+        return True
 
     def _prepare_gt_annotations(self):
         """
         Prepares GT data by rle encoding segmentations and computing the average track area.
         :return: None
         """
-        # only loaded when needed to reduce minimum requirements
-        from pycocotools import mask as mask_utils
-
+        videos = {video['id']: video for video in self.gt_data['videos']}
         for track in self.gt_data['annotations']:
-            h = track['height']
-            w = track['width']
-            for i, seg in enumerate(track['segmentations']):
-                if seg:
-                    track['segmentations'][i] = mask_utils.frPyObjects(seg, h, w)
-            areas = [a for a in track['areas'] if a]
+            if self.iou_type == 'mask':
+                # only loaded when needed to reduce minimum requirements
+                from pycocotools import mask as mask_utils
+                video = videos[track['video_id']]
+                h, w = track.get('height', video['height']), track.get('width', video['width'])
+                for i, seg in enumerate(track['segmentations']):
+                    if seg:
+                        track['segmentations'][i] = mask_utils.frPyObjects(seg, h, w)
+            if track.get('areas') is None:
+                track['areas'] = [self._detection_area(det) for det in track[self.track_field]]
+            areas = [area for i, area in enumerate(track['areas']) if area and self._has_detection(track, i, True)]
             if len(areas) == 0:
                 track['area'] = 0
             else:
@@ -343,18 +429,10 @@ class YouTubeVIS(_BaseDataset):
         :param seq_id: the sequence ID
         :return: the extracted tracks
         """
-        # only loaded when needed to reduce minimum requirements
-        from pycocotools import mask as mask_utils
-
         tracks = [ann for ann in self.tracker_data[tracker] if ann['video_id'] == seq_id]
         for track in tracks:
-            track['areas'] = []
-            for seg in track['segmentations']:
-                if seg:
-                    track['areas'].append(mask_utils.area(seg))
-                else:
-                    track['areas'].append(None)
-            areas = [a for a in track['areas'] if a]
+            track['areas'] = [self._detection_area(det) for det in track[self.track_field]]
+            areas = [area for area in track['areas'] if area]
             if len(areas) == 0:
                 track['area'] = 0
             else:
@@ -362,3 +440,12 @@ class YouTubeVIS(_BaseDataset):
             track['id'] = self.global_tid_counter
             self.global_tid_counter += 1
         return tracks
+
+    def _detection_area(self, detection):
+        if detection is None or len(detection) == 0:
+            return None
+        if self.iou_type == 'bbox':
+            return detection[2] * detection[3]
+        else:
+            from pycocotools import mask as mask_utils
+            return mask_utils.area(detection)

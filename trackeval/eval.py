@@ -15,6 +15,27 @@ except ImportError as _:
     TQDM_IMPORTED = False
 
 
+def evaluate_sequence_data(sequence_data, metrics_list):
+    """Evaluate and combine preprocessed sequence data without file output."""
+    if not sequence_data:
+        raise TrackEvalException('No sequence data was provided for evaluation.')
+    if not metrics_list:
+        raise TrackEvalException('No metrics were provided for evaluation.')
+    metric_names = utils.validate_metrics_list(metrics_list)
+    sequence_results = {}
+    for seq, data in sequence_data.items():
+        sequence_results[seq] = {
+            metric_name: metric.eval_sequence(data)
+            for metric, metric_name in zip(metrics_list, metric_names)
+        }
+
+    combined_results = {}
+    for metric, metric_name in zip(metrics_list, metric_names):
+        metric_results = {seq: result[metric_name] for seq, result in sequence_results.items()}
+        combined_results[metric_name] = metric.combine_sequences(metric_results)
+    return sequence_results, combined_results
+
+
 class Evaluator:
     """Evaluator class for evaluating different metrics for different datasets"""
 
