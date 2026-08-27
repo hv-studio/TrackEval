@@ -1,6 +1,57 @@
 [build-system]
-requires = [
-    "setuptools>=42",
-    "wheel"
-]
+requires = ["setuptools>=77,<81", "wheel"]
 build-backend = "setuptools.build_meta"
+
+[project]
+name = "trackeval"
+version = "1.0.0+hvstudio.1"
+description = "Code for evaluating object tracking"
+readme = "Readme.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    {name = "Jonathon Luiten"},
+    {name = "Arne Hoffhues"},
+]
+classifiers = [
+    "Private :: Do Not Upload",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "numpy>=2.0",
+    "scipy",
+]
+
+[project.optional-dependencies]
+plot = ["matplotlib"]
+progress = ["tqdm"]
+segm = ["pycocotools"]
+burst = ["pycocotools", "tabulate"]
+j-and-f = ["opencv-python", "Pillow", "pycocotools", "scikit-image"]
+test = ["pytest"]
+all = [
+    "matplotlib",
+    "opencv-python",
+    "Pillow",
+    "pycocotools",
+    "scikit-image",
+    "tabulate",
+    "tqdm",
+]
+
+[project.urls]
+Homepage = "https://github.com/hv-studio/TrackEval"
+Upstream = "https://github.com/JonathonLuiten/TrackEval"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["trackeval*"]
+exclude = ["data*", "scripts*", "tests*"]
+namespaces = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]

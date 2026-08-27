@@ -210,3 +210,21 @@ def test_metric(sequence_name, metric_name):
     result = metric.eval_sequence(data)
     for key, value in expected[metric_name].items():
         assert result[key] == pytest.approx(value), key
+
+
+def test_hota_perfect_sequence():
+    data = _from_dense(
+            num_timesteps=3,
+            num_gt_ids=1,
+            num_tracker_ids=1,
+            gt_present=np.ones((3, 1)),
+            tracker_present=np.ones((3, 1)),
+            similarity=np.ones((3, 1, 1)),
+    )
+
+    result = trackeval.metrics.HOTA().eval_sequence(data)
+
+    assert np.allclose(result['HOTA'], 1.0)
+    assert np.allclose(result['DetA'], 1.0)
+    assert np.allclose(result['AssA'], 1.0)
+    assert np.allclose(result['LocA'], 1.0)

@@ -4,10 +4,6 @@
 
 This codebase provides code for a number of different tracking evaluation metrics (including the [HOTA metrics](https://link.springer.com/article/10.1007/s11263-020-01375-2)), as well as supporting running all of these metrics on a number of different tracking benchmarks. Plus plotting of results and other things one may want to do for tracking evaluation.
 
-## **NEW**: RobMOTS Challenge 2021
-
-Call for submission to our [RobMOTS Challenge](https://eval.vision.rwth-aachen.de/rvsu-workshop21/?page_id=110) (Robust Multi-Object Tracking and Segmentation) held in conjunction with our [RVSU CVPR'21 Workshop](https://eval.vision.rwth-aachen.de/rvsu-workshop21/). Robust tracking evaluation against 8 tracking benchmarks. Challenge submission deadline June 15th. Also check out our workshop [call for papers](https://eval.vision.rwth-aachen.de/rvsu-workshop21/?page_id=74).
-
 ## Official Evaluation Code
 
 The following benchmarks use TrackEval as their official evaluation code, check out the links to see TrackEval in action:
@@ -119,18 +115,10 @@ To convert formats, check out the format specifications defined [here](docs).
 By default, we would recommend the MOTChallenge format, although any implemented format should work. Note that for many cases you will want to use the argument ```--DO_PREPROC False``` unless you want to run preprocessing to remove distractor objects.
 
 ## Requirements
- Code tested on Python 3.7.
- 
- - Minimum requirements: numpy, scipy
- - For plotting: matplotlib
- - For segmentation datasets (KITTI MOTS, MOTS-Challenge, DAVIS, YouTube-VIS): pycocotools
- - For DAVIS dataset: Pillow
- - For J & F metric: opencv_python, scikit_image
- - For simples test-cases for metrics: pytest
-
-use ```pip3 -r install requirements.txt``` to install all possible requirements.
-
-use ```pip3 -r install minimum_requirments.txt``` to only install the minimum if you don't need the extra functionality as listed above.
+TrackEval requires Python 3.12 or newer. Install the core dependencies with
+```pip install .```, or install all optional features with
+```pip install ".[all]"```. Individual feature groups are defined in
+```pyproject.toml```.
 
 ## Timing analysis
 

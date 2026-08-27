@@ -47,8 +47,8 @@ source venv/bin/activate
 # Update pip to have the latest version of packages
 pip install --upgrade pip
 
-# Install the required packages
-pip install -r requirements.txt
+# Install TrackEval with all optional features
+pip install ".[all]"
 
 # Download the train gt data
 wget https://omnomnom.vision.rwth-aachen.de/data/RobMOTS/train_gt.zip
