@@ -411,7 +411,8 @@ class YouTubeVIS(_BaseDataset):
                 video = videos[track['video_id']]
                 h, w = track.get('height', video['height']), track.get('width', video['width'])
                 for i, seg in enumerate(track['segmentations']):
-                    if seg:
+                    is_encoded = isinstance(seg, dict) and isinstance(seg.get('counts'), (str, bytes))
+                    if seg and not is_encoded:
                         track['segmentations'][i] = mask_utils.frPyObjects(seg, h, w)
             if track.get('areas') is None:
                 track['areas'] = [self._detection_area(det) for det in track[self.track_field]]

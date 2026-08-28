@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 import trackeval
 
@@ -105,3 +106,35 @@ def test_youtube_vis_bbox_drops_empty_tracker_track():
     assert data['dt_track_ids'] == []
     assert data['dt_tracks'] == []
     assert len(data['dt_track_scores']) == 0
+
+
+def test_youtube_vis_mask_accepts_compressed_rle():
+    mask_utils = pytest.importorskip('pycocotools.mask')
+    mask = np.ones((4, 5), dtype=np.uint8, order='F')
+    encoded = mask_utils.encode(mask)
+    rle = {'size': encoded['size'], 'counts': encoded['counts'].decode('ascii')}
+    gt_data = {
+        'categories': [{'id': 1, 'name': 'object'}],
+        'videos': [{'id': 1, 'name': 'sequence', 'width': 5, 'height': 4, 'length': 1}],
+        'annotations': [{
+            'id': 1,
+            'video_id': 1,
+            'category_id': 1,
+            'iscrowd': 0,
+            'segmentations': [rle],
+            'areas': [20],
+        }],
+    }
+    tracker_results = [{
+        'video_id': 1,
+        'category_id': 1,
+        'score': 0.9,
+        'segmentations': [rle],
+    }]
+    dataset = trackeval.datasets.YouTubeVIS(
+        {'IOU_TYPE': 'mask', 'PRINT_CONFIG': False}, gt_data, {'tracker': tracker_results},
+    )
+
+    data = dataset.get_preprocessed_sequence_data('tracker', 'object')['sequence']
+
+    assert data['similarity_scores'][0][0, 0] == 1.0
