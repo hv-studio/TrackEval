@@ -1,3 +1,5 @@
+from decimal import ROUND_CEILING, Decimal
+
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
@@ -7,7 +9,7 @@ from ..utils import TrackEvalException
 
 
 class CTE(_BaseMetric):
-    """Causal tracking error evaluated over aligned video timesteps."""
+    """Causal tracking error with endpoint-anchored rate and rate-drift scalars."""
 
     @staticmethod
     def get_default_config():
@@ -15,6 +17,7 @@ class CTE(_BaseMetric):
         return {
             'MAX_TIME': None,
             'TIME_INTERVAL': None,
+            'WARMUP_FRACTION': 0.05,
             'THRESHOLD': 0.5,
             'PRINT_CONFIG': True,
         }
@@ -27,23 +30,40 @@ class CTE(_BaseMetric):
 
         self.max_time = int(self.config['MAX_TIME'])
         self.time_interval = int(self.config['TIME_INTERVAL'])
+        self.warmup_fraction = float(self.config['WARMUP_FRACTION'])
         self.threshold = float(self.config['THRESHOLD'])
         if self.max_time <= 0 or self.time_interval <= 0:
             raise TrackEvalException('CTE MAX_TIME and TIME_INTERVAL must be positive.')
         if not 0 <= self.threshold <= 1:
             raise TrackEvalException('CTE THRESHOLD must be between 0 and 1.')
+        if not 0 <= self.warmup_fraction < 1:
+            raise TrackEvalException('CTE WARMUP_FRACTION must be in [0, 1).')
 
+        # Interpret the configured fraction in decimal when selecting the boundary frame.
+        boundary = Decimal(str(self.warmup_fraction)) * self.max_time
+        self.fit_start = int(boundary.to_integral_value(rounding=ROUND_CEILING))
         self.sample_times = np.arange(self.time_interval, self.max_time + 1, self.time_interval, dtype=int)
-        if len(self.sample_times) == 0 or self.sample_times[-1] != self.max_time:
-            self.sample_times = np.append(self.sample_times, self.max_time)
-        if len(self.sample_times) < 2:
-            raise TrackEvalException('CTE requires at least two sampled time intervals to calculate gamma_1.')
+        boundaries = [self.max_time] + ([self.fit_start] if self.fit_start > 0 else [])
+        self.sample_times = np.unique(np.concatenate((self.sample_times, boundaries)))
+        # Include the exact warmup boundary; never interpolate a cumulative error.
+        times = np.concatenate(([0], self.sample_times))
+        self._fit_mask = times >= self.fit_start
+        if self._fit_mask.sum() < 3:
+            raise TrackEvalException(
+                'CTE requires at least three distinct fit points from the warmup boundary through MAX_TIME '
+                '(two before the endpoint). Reduce TIME_INTERVAL or WARMUP_FRACTION.'
+            )
+        x = times[self._fit_mask] / self.max_time
+        h = x - 1
+        # C_hat(x) = ECTE + RCTE*h + DCTE/2*(x-x_start)*h.
+        self._trend_design = np.column_stack((h, 0.5 * (x - x[0]) * h))
 
         self.point_fields = [f'CTE@{self.max_time}({time})' for time in self.sample_times]
-        self.acte_field = f'ACTE@{self.max_time}'
-        self.gamma_field = 'gamma_1'
+        self.rate_field = f'RCTE@{self.max_time}'
+        self.drift_field = f'DCTE@{self.max_time}'
+        self.endpoint_field = f'ECTE@{self.max_time}'
         self.integer_fields = ['CTE_Valid_Frames', 'CTE_GT_Dets']
-        self.float_fields = self.point_fields + [self.acte_field, self.gamma_field]
+        self.float_fields = self.point_fields + [self.rate_field, self.drift_field, self.endpoint_field]
         self.fields = self.float_fields + self.integer_fields
         self.summary_fields = self.float_fields
 
@@ -149,20 +169,14 @@ class CTE(_BaseMetric):
         for field, value in zip(self.point_fields, sample_values):
             res[field] = float(value)
 
-        times = np.concatenate(([0], self.sample_times))
         values = np.concatenate(([0.0], np.asarray(sample_values, dtype=float)))
-        widths = np.diff(times) / self.max_time
-        res[self.acte_field] = float(np.sum(widths * (values[:-1] + values[1:]) / 2))
-
-        segment_errors = self.max_time * np.diff(values) / np.diff(times)
-        midpoints = (times[:-1] + times[1:]) / (2 * self.max_time)
-        centered_time = midpoints - midpoints.mean()
-        centered_error = segment_errors - segment_errors.mean()
-        res[self.gamma_field] = float(np.sum(centered_time * centered_error) / np.sum(centered_time ** 2))
+        res[self.endpoint_field] = float(endpoint := values[-1])
+        rate, drift = np.linalg.lstsq(self._trend_design, values[self._fit_mask] - endpoint, rcond=None)[0]
+        res[self.rate_field], res[self.drift_field] = float(rate), float(drift)
         return res
 
     def _summary_row(self, results_):
         return [
-            f'{float(results_[field]) if field == self.gamma_field else 100 * float(results_[field]):1.5g}'
+            f'{float(results_[field]) if field == self.drift_field else 100 * float(results_[field]):1.5g}'
             for field in self.summary_fields
         ]
