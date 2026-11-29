@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "trackeval"
-version = "1.0.0+hvstudio.3"
+version = "1.0.0+hvstudio.4"
 description = "Code for evaluating object tracking"
 readme = "Readme.md"
 requires-python = ">=3.12"
