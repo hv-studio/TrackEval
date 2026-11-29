@@ -26,7 +26,6 @@ Metric Family | Sub metrics | Paper | Code | Notes |
 |----- | ----------- |----- | ----------- | ----- |
 | | | |  |  |
 |**HOTA metrics**|HOTA, DetA, AssA, LocA, DetPr, DetRe, AssPr, AssRe|[paper](https://link.springer.com/article/10.1007/s11263-020-01375-2)|[code](trackeval/metrics/hota.py)|**Recommended tracking metric**|
-|**CTE metrics**|CTE curve, RCTE, DCTE, ECTE| |[code](trackeval/metrics/cte.py)|Causal cumulative error and temporal trends (hv-studio)|
 |**CLEARMOT metrics**|MOTA, MOTP, MT, ML, Frag, etc.|[paper](https://link.springer.com/article/10.1155/2008/246309)|[code](trackeval/metrics/clear.py)| |
 |**Identity metrics**|IDF1, IDP, IDR|[paper](https://arxiv.org/abs/1609.01775)|[code](trackeval/metrics/identity.py)| |
 |**VACE metrics**|ATA, SFDA|[paper](https://link.springer.com/chapter/10.1007/11612704_16)|[code](trackeval/metrics/vace.py)| |
@@ -68,59 +67,6 @@ For more information check out the following links:
  - [IJCV version of paper](https://link.springer.com/article/10.1007/s11263-020-01375-2) (Open Access)
  - [ArXiv version of paper](https://arxiv.org/abs/2009.07736)
  - [Code](trackeval/metrics/hota.py)
-
-## CTE metrics
-
-CTE accumulates causal per-frame tracking errors with a fixed nominal horizon `T = MAX_TIME`.
-Its curve is `C(t) = sum(e[1:t]) / T`, using aligned per-frame statistics across videos and
-GT-supported, valid-frame-corrected class averaging. Matching and identity history always start at frame 1.
-
-```python
-import trackeval
-
-metric = trackeval.metrics.CTE({
-    'MAX_TIME': 1000,
-    'TIME_INTERVAL': 50,
-    'WARMUP_FRACTION': 0.05,
-    'THRESHOLD': 0.5,
-})
-```
-
-`MAX_TIME` and `TIME_INTERVAL` are required positive frame counts. `WARMUP_FRACTION` defaults
-to 0.05 and must be in `[0, 1)`. It only excludes startup observations from the trend fit;
-it does not remove their errors or reset the causal history. The reported curve contains the regular
-sampling grid, the exact warmup boundary `ceil(WARMUP_FRACTION * T)` when positive, and the endpoint `T`.
-Boundaries are read from the actual cumulative curve, not interpolated. At least three distinct fit
-nodes, including two before the endpoint, are required. With zero warmup, the fit includes `C(0) = 0`
-without adding a zero-frame output field.
-
-Write `x = t / T`, `x0 = ceil(WARMUP_FRACTION * T) / T` and `E = C(T)`. The trend model is
-`C_hat(x) = E + R * (x - 1) + D / 2 * (x - x0) * (x - 1)`.
-Only `R` and `D` are fitted by equal-weight least squares over the sampled nodes from `x0` through 1.
-The measured endpoint is fixed. Time remains normalized by `T`, not by the shorter fit interval.
-
-Field | Meaning | Text summary scale |
-|---|---|---|
-| `CTE@T(t)` | Measured cumulative curve point | Raw value times 100 |
-| `RCTE@T` | Average derivative of the fitted curve on `[x0, 1]` | Raw value times 100 |
-| `DCTE@T` | Second derivative of the fitted curve, or drift of its error rate | Raw signed value |
-| `ECTE@T` | Measured endpoint `C(T)`, including startup errors | Raw value times 100 |
-
-Here `T` and `t` in field names are replaced by integer frame counts. Result dictionaries and detailed
-CSV output retain raw values. Summary fields consist of curve points followed by RCTE, DCTE and ECTE.
-RCTE is a fitted average slope, not generally the secant between measured boundary points. Positive
-DCTE indicates increasing error rate; negative DCTE indicates decreasing error rate. DCTE alone is not
-a lower-is-better quality score. For multiple classes the same field names denote the corrected class
-average; fitting the aggregate curve and aggregating class scalars are equivalent on a common grid.
-
-For a single class with errors in `[0, 1]`, ECTE is in `[0, 1]`; RCTE has the same bounds when fit
-nodes are equally spaced. This RCTE bound does not automatically extend to irregular grids or
-valid-frame-corrected class averages. DCTE bounds depend on the grid and normalized fit duration.
-Scalars are not clipped. Keep the sampling grid and warmup fraction fixed when comparing trackers.
-
-For forecasting, fit only the observed prefix and anchor at its measured endpoint, retaining the
-same nominal `T` and warmup boundary. Full-horizon scalar results use all observations through `T`
-and must not be reused as prefix-only estimates.
 
 ## Properties of this codebase
 
